@@ -17,10 +17,53 @@
 // with the following character.
 const char SEPARATOR[] = " \xC2\xB7" " ";
 
+// Degree sign (U+00B0), UTF-8 encoded (0xC2 0xB0), for the same reason as SEPARATOR.
+const char DEGREE_SIGN[] = "\xC2\xB0";
+
+// Wind group as shown in the box, with the direction separated from the speed by a degree sign and a space:
+//   "20002KT"     -> "200<deg> 02KT"          (<deg> = DEGREE_SIGN)
+//   "23005G20KT"  -> "230<deg> 05G20KT"
+//   "VRB05KT"     -> "VRB 05KT"
+//   "00000KT"     -> "000<deg> 00KT"          (calm is not treated specially)
+//   "250100KT"    -> "250<deg> 100KT"
+// Speed and gusts stay as written in the METAR. A group that does not look like a wind group (e.g. with
+// metres per second) is returned unchanged, an empty group stays empty.
+std::string FormatWindGroup(const std::string& windGroup);
+
+// Trend of the pressure: +1 = QNH rose, -1 = it fell, 0 = no change or not comparable (a missing value, another
+// unit such as Q (hPa) against A (inches), or something that is not a number).
+// Both values are pressure groups as written in the METAR ("Q1013", "A2992").
+int QnhTrend(const std::string& previousQnh, const std::string& qnh);
+
+// How long the trend arrow of the QNH stays at most (15 minutes), in milliseconds.
+const unsigned long long QNH_TREND_MAX_AGE_MS = 15ULL * 60ULL * 1000ULL;
+
+// New trend value for an airport after an update:
+//   - the QNH has changed: the trend of this change (changeTrend, +1/-1)
+//   - otherwise, a new METAR has been loaded (metarChanged) with the same QNH: no trend any more
+//   - otherwise, the trend is older than QNH_TREND_MAX_AGE_MS (ageMs = time since the change): no trend any more
+//   - otherwise currentTrend stays.
+int UpdateQnhTrend(int currentTrend, bool qnhChanged, int changeTrend, bool metarChanged, unsigned long long ageMs);
+
 // Small line with the decisive values, e.g. "CEIL 1200 <dot> VIS 9999", "NO CEIL <dot> VIS 9999" or, if the ceiling
-// causes LVO, "CEIL 100" (<dot> = SEPARATOR). The RVR is not part of it (it has its own rows, see BuildRvrLines).
+// causes LVO, "CEIL 100 <dot> VIS 9999" (<dot> = SEPARATOR). The RVR is not part of it (it has its own rows, see BuildRvrLines).
 // Empty if the state is unknown.
 std::string BuildDetail(const MetarAssessment& a);
+
+// One line of the ATIS display: "DEP" or "ARR" and the letter. The caption is empty for a combined ATIS.
+struct AtisLine
+{
+	std::string caption;
+	std::string letter;
+};
+
+// Splits the ATIS label from the data feed (see AtisParser.h) into the lines to show: "K" -> one line without a
+// caption, "D:J A:E" -> "DEP J" and "ARR E", "A:E" -> "ARR E". Empty label: no lines.
+std::vector<AtisLine> SplitAtisLabel(const std::string& label);
+
+// Checks a label entered by the user for testing (".wbox atis ..."): "K", "D:J", "A:E" or "D:J A:E", in any case. Returns
+// it in the form of the data feed (upper case, departure first), or an empty string if it is not valid.
+std::string NormaliseAtisLabel(const std::string& text);
 
 // Maximum number of RVR groups per line of the RVR rows
 const int RVR_GROUPS_PER_LINE = 2;
@@ -44,6 +87,10 @@ std::vector<std::string> BuildRvrLines(const MetarAssessment& a, const std::vect
 // RRS_MAX_TAILWIND_KT; it stays empty if no components can be computed (no wind, VRB).
 std::vector<std::string> BuildWindLines(const MetarAssessment& a, const std::vector<int>& runways,
 	std::vector<bool>& tailwindOverLimit);
+
+// Text shown when the mouse is over the trend line: the trend as written in the METAR and, if the trend contains a wind
+// group with a direction, the wind components per active runway during the trend, one line each (as in BuildWindLines).
+std::string BuildTrendHoverText(const MetarTrend& trend, const std::vector<int>& runways);
 
 // Result of the Reduced Runway Separation check over all active runways
 struct RrsResult

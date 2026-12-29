@@ -7,28 +7,79 @@
 #include <cstdio>
 #include <cstdlib>
 
+std::string FormatWindGroup(const std::string& windGroup)
+{
+	// Expected: direction (3 digits or VRB), speed (2 or 3 digits), optionally G and the gust speed, then KT
+	size_t length = windGroup.size();
+	if (length < 7 || windGroup.compare(length - 2, 2, "KT") != 0)
+		return windGroup;
+
+	std::string direction = windGroup.substr(0, 3);
+	std::string speed = windGroup.substr(3);		// e.g. "08KT", "05G20KT", "100KT"
+
+	bool variable = (direction == "VRB");
+	if (!variable)
+	{
+		for (size_t i = 0; i < direction.size(); i++)
+		{
+			if (!std::isdigit((unsigned char)direction[i]))
+				return windGroup;
+		}
+	}
+	if (!std::isdigit((unsigned char)speed[0]))
+		return windGroup;
+
+	if (variable)
+		return direction + " " + speed;
+
+	return direction + DEGREE_SIGN + " " + speed;
+}
+
+int QnhTrend(const std::string& previousQnh, const std::string& qnh)
+{
+	if (previousQnh.size() < 2 || qnh.size() < 2 || previousQnh[0] != qnh[0])
+		return 0;
+
+	for (size_t i = 1; i < previousQnh.size(); i++)
+	{
+		if (!std::isdigit((unsigned char)previousQnh[i]))
+			return 0;
+	}
+	for (size_t i = 1; i < qnh.size(); i++)
+	{
+		if (!std::isdigit((unsigned char)qnh[i]))
+			return 0;
+	}
+
+	int previous = atoi(previousQnh.c_str() + 1);
+	int current = atoi(qnh.c_str() + 1);
+	if (current > previous)
+		return 1;
+	if (current < previous)
+		return -1;
+	return 0;
+}
+
+int UpdateQnhTrend(int currentTrend, bool qnhChanged, int changeTrend, bool metarChanged, unsigned long long ageMs)
+{
+	if (qnhChanged)
+		return changeTrend;
+	if (metarChanged)
+		return 0;
+	if (ageMs >= QNH_TREND_MAX_AGE_MS)
+		return 0;
+	return currentTrend;
+}
+
 std::string BuildDetail(const MetarAssessment& a)
 {
 	std::string detail;
 	char buffer[32];
 
-	// LVO caused by the ceiling: only the ceiling is shown. (An RVR is shown in its own rows;
-	// if LVO is caused by the RVR alone, the normal values below are shown.)
+	// LVO caused by the ceiling: the ceiling shown is the one that caused it (VV/// or a ceiling below the limit),
+	// followed by the visibility like in every other state. (An RVR is shown in its own rows.)
 	bool ceilingCausesLvo = a.rules == FlightRules::Lvo &&
 		(a.verticalVisibilityLost || (a.haveCeiling && a.ceilingFt < LVO_BELOW_CEILING_FT));
-	if (ceilingCausesLvo)
-	{
-		if (a.verticalVisibilityLost)
-		{
-			detail = "CEIL ///";
-		}
-		else
-		{
-			sprintf_s(buffer, "CEIL %d", a.ceilingFt);
-			detail = buffer;
-		}
-		return detail;
-	}
 
 	switch (a.rules)
 	{
@@ -36,7 +87,11 @@ std::string BuildDetail(const MetarAssessment& a)
 	case FlightRules::VMC:
 	case FlightRules::ImcYellow:
 	case FlightRules::ImcOrange:
-		if (a.haveCeiling)
+		if (ceilingCausesLvo && a.verticalVisibilityLost)
+		{
+			detail = "CEIL ///";
+		}
+		else if (a.haveCeiling)
 		{
 			sprintf_s(buffer, "CEIL %d", a.ceilingFt);
 			detail = buffer;
@@ -134,6 +189,19 @@ std::vector<std::string> BuildWindLines(const MetarAssessment& a, const std::vec
 	}
 
 	return lines;
+}
+
+std::string BuildTrendHoverText(const MetarTrend& trend, const std::vector<int>& runways)
+{
+	std::string text = trend.text;
+	if (!trend.windChanges || trend.assessment.windVariable)
+		return text;
+
+	std::vector<bool> tailwindOverLimit;
+	std::vector<std::string> lines = BuildWindLines(trend.assessment, runways, tailwindOverLimit);
+	for (size_t i = 0; i < lines.size(); i++)
+		text += "\n" + lines[i];
+	return text;
 }
 
 RrsResult EvaluateRrs(const MetarAssessment& a, const std::vector<int>& runways,
@@ -248,6 +316,61 @@ namespace
 		}
 		return true;
 	}
+}
+
+std::string NormaliseAtisLabel(const std::string& text)
+{
+	std::string upper;
+	for (size_t i = 0; i < text.size(); i++)
+		upper += (char)toupper((unsigned char)text[i]);
+
+	std::string combined, departure, arrival;
+	std::vector<AtisLine> lines = SplitAtisLabel(upper);
+	for (size_t i = 0; i < lines.size(); i++)
+	{
+		const std::string& letter = lines[i].letter;
+		if (letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z')
+			return std::string();
+
+		std::string& target = lines[i].caption.empty() ? combined : (lines[i].caption == "DEP" ? departure : arrival);
+		if (!target.empty())
+			return std::string();
+		target = letter;
+	}
+
+	if (!combined.empty())
+		return (departure.empty() && arrival.empty()) ? combined : std::string();
+	if (!departure.empty() && !arrival.empty())
+		return "D:" + departure + " A:" + arrival;
+	if (!departure.empty())
+		return "D:" + departure;
+	return arrival.empty() ? std::string() : "A:" + arrival;
+}
+
+std::vector<AtisLine> SplitAtisLabel(const std::string& label)
+{
+	std::vector<AtisLine> lines;
+	size_t pos = 0;
+	while (pos < label.size())
+	{
+		size_t end = label.find(' ', pos);
+		if (end == std::string::npos)
+			end = label.size();
+		std::string part = label.substr(pos, end - pos);
+		pos = end + 1;
+		if (part.empty())
+			continue;
+
+		AtisLine line;
+		line.letter = part;
+		if (part.size() > 2 && part[1] == ':' && (part[0] == 'D' || part[0] == 'A'))
+		{
+			line.caption = (part[0] == 'D') ? "DEP" : "ARR";
+			line.letter = part.substr(2);
+		}
+		lines.push_back(line);
+	}
+	return lines;
 }
 
 std::vector<std::string> BuildRvrLines(const MetarAssessment& a, const std::vector<std::string>& landingRunways)

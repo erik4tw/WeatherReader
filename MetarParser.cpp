@@ -199,6 +199,31 @@ namespace
 			wintryCode = firstWintry;
 		return true;
 	}
+
+	// Kind of a METAR group, to find out which elements a trend replaces
+	enum class GroupKind { Other, Wind, Visibility, Weather, Clouds, Rvr, Cavok };
+
+	GroupKind ClassifyGroup(const std::string& t)
+	{
+		bool variable = false;
+		int a = 0, b = 0, c = 0;
+		std::string wintry;
+
+		if (t == "CAVOK")
+			return GroupKind::Cavok;
+		if (ParseWindToken(t, variable, a, b, c))
+			return GroupKind::Wind;
+		if (IsVisibilityToken(t))
+			return GroupKind::Visibility;
+		if (t == "NCD" || t == "NSC" || t == "SKC" || t == "CLR" || StartsWith(t, "FEW") || StartsWith(t, "SCT") ||
+			StartsWith(t, "BKN") || StartsWith(t, "OVC") || StartsWith(t, "VV"))
+			return GroupKind::Clouds;
+		if (t[0] == 'R' && ParseRvrToken(t, a))
+			return GroupKind::Rvr;
+		if (t == "NSW" || ParseWeatherToken(t, wintry))
+			return GroupKind::Weather;
+		return GroupKind::Other;
+	}
 }
 
 MetarAssessment AssessMetar(const char* sMetar)
@@ -405,6 +430,98 @@ MetarAssessment AssessMetar(const char* sMetar)
 	                         wintryCode.empty();
 
 	result.rules = reducedSeparation ? FlightRules::ImcYellow : FlightRules::ImcOrange;
+	return result;
+}
+
+MetarTrend AssessTrend(const char* sMetar)
+{
+	MetarTrend result;
+	if (sMetar == nullptr)
+		return result;
+
+	// Split into the groups before the trend and those of the trend (up to the remarks)
+	std::vector<std::string> base;
+	std::vector<std::string> trend;
+	std::istringstream stream(sMetar);
+	std::string token;
+	while (stream >> token)
+	{
+		while (!token.empty() && token[token.size() - 1] == '=')	// end of message
+			token.erase(token.size() - 1);
+		if (token.empty())
+			continue;
+
+		std::string t = token;
+		for (size_t i = 0; i < t.size(); i++)
+			t[i] = (char)toupper((unsigned char)t[i]);
+
+		if (t == "NOSIG" || t == "RMK")
+			break;
+		if (t == "BECMG" || t == "TEMPO")
+			result.present = true;
+
+		if (!result.present)
+		{
+			base.push_back(t);
+			continue;
+		}
+
+		result.text += (result.text.empty() ? "" : " ") + token;
+		if (!IsTrendStart(t))
+			trend.push_back(t);
+	}
+	if (!result.present)
+		return result;
+
+	// Which elements does the trend replace?
+	bool newWind = false, newVisibility = false, newWeather = false, newClouds = false;
+	int trendVisibilityM = 0;
+	for (size_t i = 0; i < trend.size(); i++)
+	{
+		GroupKind kind = ClassifyGroup(trend[i]);
+		bool cavok = (kind == GroupKind::Cavok);
+		if (!newVisibility && (cavok || kind == GroupKind::Visibility))
+		{
+			newVisibility = true;
+			trendVisibilityM = cavok ? 9999 : atoi(trend[i].substr(0, 4).c_str());
+		}
+		newWind = newWind || kind == GroupKind::Wind;
+		newWeather = newWeather || cavok || kind == GroupKind::Weather;
+		newClouds = newClouds || cavok || kind == GroupKind::Clouds;
+	}
+
+	result.windChanges = newWind;
+
+	std::string baseText;
+	for (size_t i = 0; i < base.size(); i++)
+		baseText += base[i] + " ";
+	MetarAssessment baseAssessment = AssessMetar(baseText.c_str());
+	bool dropRvr = newVisibility && baseAssessment.haveVisibility && trendVisibilityM > baseAssessment.visibilityM;
+
+	// The conditions during the trend, written as a METAR: the groups that stay, then those of the trend
+	std::string combined;
+	for (size_t i = 0; i < base.size(); i++)
+	{
+		GroupKind kind = ClassifyGroup(base[i]);
+		if (kind == GroupKind::Cavok)
+		{
+			// CAVOK stands for visibility and clouds; the trend may replace only one of them
+			if (!newVisibility)
+				combined += "9999 ";
+			if (!newClouds)
+				combined += "NSC ";
+			continue;
+		}
+		if ((kind == GroupKind::Wind && newWind) || (kind == GroupKind::Visibility && newVisibility) ||
+			(kind == GroupKind::Weather && newWeather) || (kind == GroupKind::Clouds && newClouds) ||
+			(kind == GroupKind::Rvr && dropRvr))
+			continue;
+		combined += base[i] + " ";
+	}
+	for (size_t i = 0; i < trend.size(); i++)
+		combined += trend[i] + " ";
+
+	result.assessment = AssessMetar(combined.c_str());
 	return result;
 }
 

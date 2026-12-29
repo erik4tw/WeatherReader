@@ -70,6 +70,43 @@ namespace
 	// Type of the screen objects for the airport rows/tabs (several airports; the object id is the ICAO code)
 	const int SCREEN_OBJECT_AIRPORT = 4;
 
+	// Types of the screen objects for the large text and the trend line (show the METAR/trend when the mouse is over
+	// them). The box can be moved with them, too.
+	const int SCREEN_OBJECT_STATE = 5;
+	const int SCREEN_OBJECT_TREND = 6;
+
+	// Type of the screen object for the transparency symbol
+	const int SCREEN_OBJECT_TRANSPARENCY = 7;
+
+	// Type of the screen objects for the ICAO codes of the collapsed list (show the METAR when the mouse is over them;
+	// a click works like a click on the row)
+	const int SCREEN_OBJECT_ICAO = 8;
+
+	// Large text and colour of a weather state
+	const char* StateText(FlightRules rules)
+	{
+		switch (rules)
+		{
+		case FlightRules::Lvo:			return "LVO";
+		case FlightRules::VMC:			return "VMC";
+		case FlightRules::ImcYellow:
+		case FlightRules::ImcOrange:	return "IMC";
+		default:						return "-";
+		}
+	}
+
+	COLORREF StateColour(FlightRules rules)
+	{
+		switch (rules)
+		{
+		case FlightRules::Lvo:			return RGB(230, 50, 50);
+		case FlightRules::VMC:			return RGB(60, 200, 90);
+		case FlightRules::ImcYellow:	return RGB(240, 200, 40);
+		case FlightRules::ImcOrange:	return RGB(255, 140, 0);
+		default:						return RGB(170, 170, 170);
+		}
+	}
+
 	// How long the box flashes after a change of the weather state
 	const unsigned int FLASH_DURATION_MS = 10000;
 }
@@ -94,12 +131,12 @@ void __declspec(dllexport) EuroScopePlugInExit(void)
 CWeatherReaderPlugIn::CWeatherReaderPlugIn()
 	: CPlugIn(EuroScopePlugIn::COMPATIBILITY_CODE,
 		"WeatherReader",
-		"1.3.1",
+		"1.4.0",
 		"Erik J. - 1583954",
 		"See LICENSE in the repository")
 {
 	// Appears in the EuroScope message window when the plugin is loaded.
-	DisplayUserMessage("Message", "WeatherReader", "WeatherReader 1.3.1 loaded.",
+	DisplayUserMessage("Message", "WeatherReader", "WeatherReader 1.4.0 loaded.",
 		true, true, true, false, false);
 
 	m_Atis.Start();
@@ -115,8 +152,10 @@ std::vector<std::string> CWeatherReaderPlugIn::FindActiveAirports()
 {
 	std::vector<std::string> airports;
 
-	// Search all airports of the active sector file: an airport is active if it is selected in the
-	// airport selector for departure or arrival (order as in the sector file).
+	// Search all airports of the active sector file: an airport is active if the airport itself (left part of the
+	// airport/runway selector) is ticked for departure or arrival (order as in the sector file). Runways ticked
+	// without their airport do not count (e.g. a centre controller selects runways of neighbouring airports only to
+	// get the right STAR suggested, but does not cover those airports).
 	SelectActiveSectorfile();
 
 	for (EuroScopePlugIn::CSectorElement el = SectorFileElementSelectFirst(EuroScopePlugIn::SECTOR_ELEMENT_AIRPORT);
@@ -125,19 +164,6 @@ std::vector<std::string> CWeatherReaderPlugIn::FindActiveAirports()
 	{
 		if (el.IsElementActive(true) || el.IsElementActive(false))
 			AddActiveAirport(airports, el.GetName());
-	}
-
-	// If an airport itself is not reported as active: also look at the active runways (appended after the others).
-	for (EuroScopePlugIn::CSectorElement el = SectorFileElementSelectFirst(EuroScopePlugIn::SECTOR_ELEMENT_RUNWAY);
-		el.IsValid();
-		el = SectorFileElementSelectNext(el, EuroScopePlugIn::SECTOR_ELEMENT_RUNWAY))
-	{
-		bool active = false;
-		for (int index = 0; index < 2 && !active; index++)
-			active = el.IsElementActive(true, index) || el.IsElementActive(false, index);
-
-		if (active)
-			AddActiveAirport(airports, el.GetAirportName());
 	}
 
 	return airports;
@@ -251,7 +277,7 @@ void CWeatherReaderPlugIn::UpdateBox()
 	bool playSound = false;
 	std::vector<WeatherBoxEntry> entries;
 	for (size_t i = 0; i < stations.size(); i++)
-		entries.push_back(BuildEntry(stations[i], i == 0 && !m_TestMetar.empty(), multi, playSound));
+		entries.push_back(BuildEntry(stations[i], i == 0 && !m_TestMetar.empty(), i == 0 && !m_TestAtis.empty(), multi, playSound));
 
 	if (entries.empty())
 	{
@@ -269,7 +295,7 @@ void CWeatherReaderPlugIn::UpdateBox()
 		PlayChangeSound();
 }
 
-WeatherBoxEntry CWeatherReaderPlugIn::BuildEntry(const std::string& station, bool useTestMetar, bool multi, bool& playSound)
+WeatherBoxEntry CWeatherReaderPlugIn::BuildEntry(const std::string& station, bool useTestMetar, bool useTestAtis, bool multi, bool& playSound)
 {
 	std::string metar;
 	if (useTestMetar)
@@ -294,7 +320,7 @@ WeatherBoxEntry CWeatherReaderPlugIn::BuildEntry(const std::string& station, boo
 
 	// Header: station, with an asterisk in test mode, followed by the time of the METAR (e.g. "EDDF <dot> 1420z")
 	std::string stationLabel = station;
-	if (useTestMetar)
+	if (useTestMetar || useTestAtis)
 		stationLabel += "*";
 	if (assessment.haveObsTime)
 	{
@@ -328,43 +354,55 @@ WeatherBoxEntry CWeatherReaderPlugIn::BuildEntry(const std::string& station, boo
 		memory.alert.Acknowledge(true);		// nothing to acknowledge without QNH
 	if (decision.stateChanged || decision.qnhChanged)
 		playSound = true;
+
+	// QNH trend arrow: shown after a QNH change; it goes away when a new METAR with the same QNH is loaded or
+	// after 15 minutes, whichever comes first.
+	ULONGLONG tickNow = GetTickCount64();
+	int changeTrend = decision.qnhChanged ? QnhTrend(memory.qnh, assessment.qnh) : 0;
+	bool metarChanged = known && metar != memory.metar;
+	ULONGLONG trendAge = tickNow - memory.qnhTrendSince;
+	memory.qnhTrend = UpdateQnhTrend(memory.qnhTrend, decision.qnhChanged, changeTrend, metarChanged,
+		(unsigned long long)trendAge);
+	if (decision.qnhChanged)
+		memory.qnhTrendSince = tickNow;
+	if (assessment.qnh.empty())
+		memory.qnhTrend = 0;
+	memory.metar = metar;
 	memory.rules = rules;
 	memory.qnh = assessment.qnh;
 	entry.alert = memory.alert;
 
-	switch (rules)
+	entry.text = StateText(rules);
+	entry.colour = StateColour(rules);
+	entry.metar = metar;
+
+	// Trend (BECMG/TEMPO, not NOSIG): for information only, it does not count for the state or for RRS and causes no
+	// flashing or sound. It is evaluated by the same rules (including the tailwind for yellow/orange IMC).
+	MetarTrend trend = AssessTrend(metar.c_str());
+	if (trend.present)
 	{
-	case FlightRules::Lvo:
-		entry.text = "LVO";
-		entry.colour = RGB(230, 50, 50);
-		break;
-	case FlightRules::VMC:
-		entry.text = "VMC";
-		entry.colour = RGB(60, 200, 90);
-		break;
-	case FlightRules::ImcYellow:
-		entry.text = "IMC";
-		entry.colour = RGB(240, 200, 40);
-		break;
-	case FlightRules::ImcOrange:
-		entry.text = "IMC";
-		entry.colour = RGB(255, 140, 0);
-		break;
-	default:
-		entry.text = "-";
-		entry.colour = RGB(170, 170, 170);
-		break;
+		std::vector<bool> trendTailwind;
+		BuildWindLines(trend.assessment, activeRunways, trendTailwind);
+		FlightRules trendRules = EvaluateRrs(trend.assessment, activeRunways, trendTailwind).shown;
+		entry.trend = std::string("TREND ") + StateText(trendRules);
+		entry.trendColour = StateColour(trendRules);
+		entry.trendText = BuildTrendHoverText(trend, activeRunways);
 	}
 
-	// Wind group and QNH as written in the METAR (bold row above the state)
-	entry.wind = assessment.windGroup;
+	// Wind group (direction and speed visibly separated, e.g. "250<deg> 08KT") and QNH as written in the
+	// METAR, with the trend of the last change (bold row above the state)
+	entry.wind = FormatWindGroup(assessment.windGroup);
 	entry.qnh = assessment.qnh;
+	entry.qnhTrend = memory.qnhTrend;
 
 	// RVR rows: the RVR groups of the METAR for the landing runways (in the order of the METAR)
 	entry.rvrLines = BuildRvrLines(assessment, FindLandingRunways(station));
 
 	// ATIS letter(s) of the airport from the VATSIM data feed (left in the header)
-	m_Atis.GetLabel(station, entry.atis);
+	if (useTestAtis)
+		entry.atis = m_TestAtis;
+	else
+		m_Atis.GetLabel(station, entry.atis);
 
 	// RRS note, wind lines and the small line with the decisive values
 	RrsNote note = BuildRrsNote(rrs);
@@ -469,6 +507,42 @@ bool CWeatherReaderPlugIn::OnCompileCommand(const char* sCommandLine)
 		return true;
 	}
 
+	// ".wbox atis <LETTERS>" sets test ATIS letters, ".wbox atis" or ".wbox atis off" removes them.
+	const char* atisCommand = ".wbox atis";
+	size_t atisCommandLength = strlen(atisCommand);
+	if (_strnicmp(sCommandLine, atisCommand, atisCommandLength) == 0 &&
+		(sCommandLine[atisCommandLength] == '\0' || sCommandLine[atisCommandLength] == ' '))
+	{
+		std::string text = sCommandLine + atisCommandLength;
+		size_t first = text.find_first_not_of(" \r\n");
+		size_t last = text.find_last_not_of(" \r\n");
+		text = (first == std::string::npos) ? std::string() : text.substr(first, last - first + 1);
+
+		std::string message;
+		if (text.empty() || _stricmp(text.c_str(), "off") == 0)
+		{
+			m_TestAtis.clear();
+			message = "Test ATIS removed, the letters of the data feed are used again.";
+		}
+		else
+		{
+			std::string label = NormaliseAtisLabel(text);
+			if (label.empty())
+			{
+				message = "Not a valid test ATIS. Use e.g. \".wbox atis K\", \".wbox atis D:J\", \".wbox atis A:E\" or \".wbox atis D:J A:E\".";
+			}
+			else
+			{
+				m_TestAtis = label;
+				message = "Test ATIS active for the (first) active airport: " + label + ". Remove with \".wbox atis off\".";
+			}
+		}
+
+		UpdateBox();
+		DisplayUserMessage("Message", "WeatherReader", message.c_str(), true, true, true, false, false);
+		return true;
+	}
+
 	// ".wbox" shows or hides the box (visible after the next refresh of EuroScope).
 	if (_stricmp(sCommandLine, ".wbox") == 0)
 	{
@@ -498,6 +572,10 @@ void CWeatherReaderPlugIn::SaveBoxLayout(const char* sScreenKey, const CWeatherB
 	std::string name = std::string("BoxCollapsed") + sScreenKey;
 	std::string description = std::string("WeatherReader: box collapsed (") + sScreenKey + ")";
 	SaveDataToSettings(name.c_str(), description.c_str(), box.IsCollapsed() ? "1" : "0");
+
+	name = std::string("BoxTransparent") + sScreenKey;
+	description = std::string("WeatherReader: box transparent (") + sScreenKey + ")";
+	SaveDataToSettings(name.c_str(), description.c_str(), box.IsTransparent() ? "1" : "0");
 }
 
 void CWeatherReaderPlugIn::LoadBoxLayout(const char* sScreenKey, CWeatherBox& box)
@@ -515,6 +593,11 @@ void CWeatherReaderPlugIn::LoadBoxLayout(const char* sScreenKey, CWeatherBox& bo
 	const char* collapsed = GetDataFromSettings(collapsedName.c_str());
 	if (collapsed != nullptr)
 		box.SetCollapsed(strcmp(collapsed, "1") == 0);
+
+	std::string transparentName = std::string("BoxTransparent") + sScreenKey;
+	const char* transparent = GetDataFromSettings(transparentName.c_str());
+	if (transparent != nullptr)
+		box.SetTransparent(strcmp(transparent, "1") == 0);
 }
 
 EuroScopePlugIn::CRadarScreen* CWeatherReaderPlugIn::OnRadarScreenCreated(const char* sDisplayName,
@@ -539,9 +622,23 @@ EuroScopePlugIn::CRadarScreen* CWeatherReaderPlugIn::OnRadarScreenCreated(const 
 CWeatherRadarScreen::CWeatherRadarScreen(CWeatherReaderPlugIn* pOwner, const char* sScreenKey)
 	: m_pOwner(pOwner)
 	, m_Key(sScreenKey)
+	, m_HoverObject(0)
+	, m_HoverOffset()
+	, m_hHoverWindow(NULL)
 {
-	// Load the saved position and collapsed state (if any)
+	// Load the saved position, collapsed state and transparency (if any)
 	m_pOwner->LoadBoxLayout(m_Key.c_str(), m_Box);
+}
+
+CWeatherRadarScreen::~CWeatherRadarScreen()
+{
+	// The timer must not outlive the screen (or the DLL)
+	if (s_pHoverScreen == this)
+	{
+		KillTimer(NULL, s_HoverTimer);
+		s_HoverTimer = 0;
+		s_pHoverScreen = nullptr;
+	}
 }
 
 RECT CWeatherRadarScreen::GetAllowedArea()
@@ -570,28 +667,145 @@ void CWeatherRadarScreen::OnRefresh(HDC hDC, int Phase)
 	if (box.Draw(hDC, GetAllowedArea()))
 	{
 		// Register a screen object so that EuroScope lets the box be moved with the mouse
-		AddScreenObject(SCREEN_OBJECT_BOX, "WeatherBox", box.GetRect(), true, "");
+		AddScreenObject(SCREEN_OBJECT_BOX, "WeatherBox", box.GetDragRect(), true, "");
+
+		// Mouse over the large text: the complete METAR; over the trend line: the trend as written in the METAR.
+		// Registered after the box so that they take precedence. The text is drawn by the plugin (see below), because
+		// EuroScope does not show the message of a screen object.
+		std::string metar = box.GetSelectedMetar();
+		if (!IsRectEmpty(&box.GetStateRect()) && !metar.empty())
+			AddScreenObject(SCREEN_OBJECT_STATE, "WeatherBoxState", box.GetStateRect(), true, "");
+		std::string trendText = box.GetSelectedTrendText();
+		if (!IsRectEmpty(&box.GetTrendRect()) && !trendText.empty())
+			AddScreenObject(SCREEN_OBJECT_TREND, "WeatherBoxTrend", box.GetTrendRect(), true, "");
 
 		// The arrow is registered after the box so that it takes precedence on a click
 		AddScreenObject(SCREEN_OBJECT_TOGGLE, "WeatherBoxToggle", box.GetToggleRect(), false, "");
+		AddScreenObject(SCREEN_OBJECT_TRANSPARENCY, "WeatherBoxTransparency", box.GetTransparencyRect(), false, "");
 
 		// Several airports: every row (collapsed) or tab (expanded) can be clicked to select the airport
 		const std::vector<CWeatherBox::AirportHit>& hits = box.GetAirportHits();
 		for (size_t i = 0; i < hits.size(); i++)
 			AddScreenObject(SCREEN_OBJECT_AIRPORT, hits[i].icao.c_str(), hits[i].rc, false, "");
 
+		// Collapsed list: mouse over the ICAO code of a row shows the METAR (registered after the rows to take precedence)
+		for (size_t i = 0; i < hits.size(); i++)
+			if (!IsRectEmpty(&hits[i].rcIcao) && !box.GetMetar(hits[i].icao).empty())
+				AddScreenObject(SCREEN_OBJECT_ICAO, hits[i].icao.c_str(), hits[i].rcIcao, false, "");
+
+		// Collapsed list: the flashing QNH of a row can be clicked to acknowledge it (without opening the detail
+		// view). Registered after the rows so that it takes precedence on a click; the id is "Q:<ICAO>".
+		for (size_t i = 0; i < hits.size(); i++)
+		{
+			if (hits[i].qnhAlert)
+			{
+				std::string id = "Q:" + hits[i].icao;
+				AddScreenObject(SCREEN_OBJECT_QNH, id.c_str(), hits[i].rcQnh, false, "");
+			}
+		}
+
 		// While the QNH flashes, it can be clicked to acknowledge it
 		if (box.IsQnhAlert())
 			AddScreenObject(SCREEN_OBJECT_QNH, "WeatherBoxQnh", box.GetQnhRect(), false, "");
+
+		if (m_HoverObject != 0 && IsMouseStillOver())
+		{
+			std::string text = metar;
+			if (m_HoverObject == SCREEN_OBJECT_TREND)
+				text = trendText;
+			else if (m_HoverObject == SCREEN_OBJECT_ICAO)
+				text = box.GetMetar(m_HoverIcao);
+			box.DrawHoverText(hDC, GetAllowedArea(), text);
+		}
 	}
+}
+
+CWeatherRadarScreen* CWeatherRadarScreen::s_pHoverScreen = nullptr;
+UINT_PTR CWeatherRadarScreen::s_HoverTimer = 0;
+
+void CWeatherRadarScreen::OnOverScreenObject(int ObjectType, const char* sObjectId, POINT Pt, RECT Area)
+{
+	// Not while a mouse button is held down (the box is being moved)
+	bool hoverObject = (ObjectType == SCREEN_OBJECT_STATE || ObjectType == SCREEN_OBJECT_TREND || ObjectType == SCREEN_OBJECT_ICAO);
+	if (hoverObject && GetKeyState(VK_LBUTTON) >= 0)
+		StartHover(ObjectType, (ObjectType == SCREEN_OBJECT_ICAO && sObjectId != nullptr) ? sObjectId : "", Pt);
+	else
+		EndHover();
+}
+
+void CWeatherRadarScreen::StartHover(int objectType, const std::string& icao, POINT pt)
+{
+	if (s_pHoverScreen == this && m_HoverObject == objectType && m_HoverIcao == icao)
+		return;
+	if (s_pHoverScreen != nullptr)
+		s_pHoverScreen->EndHover();
+
+	POINT cursor;
+	if (!GetCursorPos(&cursor))
+		return;
+	m_HoverOffset.x = cursor.x - pt.x;
+	m_HoverOffset.y = cursor.y - pt.y;
+	m_hHoverWindow = WindowFromPoint(cursor);
+	m_HoverObject = objectType;
+	m_HoverIcao = icao;
+	s_pHoverScreen = this;
+	s_HoverTimer = SetTimer(NULL, 0, 100, HoverTimerProc);
+	RequestRefresh();
+}
+
+void CWeatherRadarScreen::EndHover()
+{
+	if (s_pHoverScreen != this)
+		return;
+	if (s_HoverTimer != 0)
+		KillTimer(NULL, s_HoverTimer);
+	s_HoverTimer = 0;
+	s_pHoverScreen = nullptr;
+	m_HoverObject = 0;
+	RequestRefresh();
+}
+
+bool CWeatherRadarScreen::IsMouseStillOver() const
+{
+	POINT cursor;
+	if (!GetCursorPos(&cursor) || WindowFromPoint(cursor) != m_hHoverWindow)
+		return false;
+	cursor.x -= m_HoverOffset.x;
+	cursor.y -= m_HoverOffset.y;
+	if (m_HoverObject == SCREEN_OBJECT_ICAO)
+	{
+		const std::vector<CWeatherBox::AirportHit>& hits = m_Box.GetAirportHits();
+		for (size_t i = 0; i < hits.size(); i++)
+			if (hits[i].icao == m_HoverIcao)
+				return PtInRect(&hits[i].rcIcao, cursor) != FALSE;
+		return false;
+	}
+	const RECT& rc = (m_HoverObject == SCREEN_OBJECT_TREND) ? m_Box.GetTrendRect() : m_Box.GetStateRect();
+	return PtInRect(&rc, cursor) != FALSE;
+}
+
+void CALLBACK CWeatherRadarScreen::HoverTimerProc(HWND, UINT, UINT_PTR, DWORD)
+{
+	AFX_MANAGE_STATE(AfxGetStaticModuleState());
+	if (s_pHoverScreen != nullptr && !s_pHoverScreen->IsMouseStillOver())
+		s_pHoverScreen->EndHover();
 }
 
 void CWeatherRadarScreen::OnMoveScreenObject(int ObjectType, const char* sObjectId, POINT Pt, RECT Area, bool Released)
 {
-	if (ObjectType != SCREEN_OBJECT_BOX)
+	// "Area" is the rectangle moved by EuroScope while dragging. If the box is dragged at the large text or the trend
+	// line, it is the rectangle of that part; its offset within the box gives the new position of the box.
+	if (ObjectType == SCREEN_OBJECT_STATE || ObjectType == SCREEN_OBJECT_TREND)
+	{
+		const RECT& part = (ObjectType == SCREEN_OBJECT_STATE) ? m_Box.GetStateRect() : m_Box.GetTrendRect();
+		if (IsRectEmpty(&part))
+			return;
+		OffsetRect(&Area, m_Box.GetRect().left - part.left, m_Box.GetRect().top - part.top);
+	}
+	else if (ObjectType != SCREEN_OBJECT_BOX)
 		return;
 
-	// "Area" is the rectangle moved by EuroScope while dragging
+	EndHover();
 	m_Box.MoveTo(Area, GetAllowedArea());
 
 	// Save only on release, not at every step of the move
@@ -608,11 +822,33 @@ void CWeatherRadarScreen::OnClickScreenObject(int ObjectType, const char* sObjec
 
 	CWeatherBox& box = m_Box;
 
+	// Collapsed list: a click on the flashing QNH of a row only acknowledges that QNH; the box stays collapsed.
+	// (To be safe, also a click on the box itself that falls on such a QNH area counts.)
+	std::string qnhAirport;
+	if (ObjectType == SCREEN_OBJECT_QNH && sObjectId != nullptr && strncmp(sObjectId, "Q:", 2) == 0)
+	{
+		qnhAirport = sObjectId + 2;
+	}
+	else if (ObjectType == SCREEN_OBJECT_BOX)
+	{
+		const std::vector<CWeatherBox::AirportHit>& hits = box.GetAirportHits();
+		for (size_t i = 0; i < hits.size() && qnhAirport.empty(); i++)
+			if (hits[i].qnhAlert && PtInRect(&hits[i].rcQnh, Pt) != FALSE)
+				qnhAirport = hits[i].icao;
+	}
+	if (!qnhAirport.empty())
+	{
+		box.AcknowledgeAirport(qnhAirport, true);
+		m_pOwner->AcknowledgeAirport(qnhAirport, true);
+		RequestRefresh();
+		return;
+	}
+
 	// Several airports: a click on a row or tab selects the airport, stops its flashing and, if the box is
 	// collapsed, expands it to show the airport in detail. (To be safe, also a click on the box itself that
 	// falls on a row or tab counts.)
 	std::string clickedAirport;
-	if (ObjectType == SCREEN_OBJECT_AIRPORT && sObjectId != nullptr)
+	if ((ObjectType == SCREEN_OBJECT_AIRPORT || ObjectType == SCREEN_OBJECT_ICAO) && sObjectId != nullptr)
 	{
 		clickedAirport = sObjectId;
 	}
@@ -647,6 +883,14 @@ void CWeatherRadarScreen::OnClickScreenObject(int ObjectType, const char* sObjec
 		std::string selected = box.GetSelectedIcao();
 		box.AcknowledgeAirport(selected, true);
 		m_pOwner->AcknowledgeAirport(selected, true);
+		RequestRefresh();
+		return;
+	}
+
+	if (ObjectType == SCREEN_OBJECT_TRANSPARENCY)
+	{
+		box.ToggleTransparent();
+		m_pOwner->SaveBoxLayout(m_Key.c_str(), box);
 		RequestRefresh();
 		return;
 	}

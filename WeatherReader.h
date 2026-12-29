@@ -49,6 +49,8 @@ public:
 	//   .wbox metar <METAR>   use a test METAR instead of the live METAR (for testing; with several active airports
 	//                         it applies to the first one)
 	//   .wbox metar           (without text) or ".wbox metar off": use the live METAR again
+	//   .wbox atis <LETTERS>  use test ATIS letters ("K", "D:J", "A:E" or "D:J A:E") for the first active airport
+	//   .wbox atis            (without text) or ".wbox atis off": use the letters of the data feed again
 	virtual bool OnCompileCommand(const char* sCommandLine);
 
 	// Called when a radar screen is opened. We return a radar screen
@@ -79,7 +81,7 @@ private:
 
 	// Builds the entry of one airport: weather state, texts, ATIS, and the flashing/sound decision (playSound is set
 	// to true on a change). useTestMetar: the test METAR applies to this airport. multi: several airports are shown.
-	WeatherBoxEntry BuildEntry(const std::string& station, bool useTestMetar, bool multi, bool& playSound);
+	WeatherBoxEntry BuildEntry(const std::string& station, bool useTestMetar, bool useTestAtis, bool multi, bool& playSound);
 
 	// Returns the runway numbers (e.g. 25 for 25L, 25C and 25R; 18 for 18) that are active in the airport selector
 	// as departure or arrival runway for the airport station, ascending and without duplicates.
@@ -104,12 +106,18 @@ private:
 	{
 		FlightRules rules = FlightRules::Unknown;
 		std::string qnh;
+		int qnhTrend = 0;		// direction of the last QNH change (+1 up, -1 down, 0 none); see UpdateQnhTrend
+		ULONGLONG qnhTrendSince = 0;	// GetTickCount64() of that change
+		std::string metar;		// the METAR evaluated last (to see whether a new one has been loaded)
 		WeatherBoxAlert alert;
 	};
 	std::map<std::string, AirportMemory> m_Memory;
 
 	// Test METAR (set via ".wbox metar ..."); empty = use the live METAR
 	std::string m_TestMetar;
+
+	// Test ATIS letters (set via ".wbox atis ..."), e.g. "D:J A:E"; empty = use the letters of the data feed
+	std::string m_TestAtis;
 
 	std::vector<unsigned char> m_MeepWav;	// the generated "meep" as a WAV in memory
 
@@ -128,10 +136,12 @@ class CWeatherRadarScreen : public EuroScopePlugIn::CRadarScreen
 {
 public:
 	CWeatherRadarScreen(CWeatherReaderPlugIn* pOwner, const char* sScreenKey);
+	virtual ~CWeatherRadarScreen();
 
 	virtual void OnRefresh(HDC hDC, int Phase);
 	virtual void OnMoveScreenObject(int ObjectType, const char* sObjectId, POINT Pt, RECT Area, bool Released);
 	virtual void OnClickScreenObject(int ObjectType, const char* sObjectId, POINT Pt, RECT Area, int Button);
+	virtual void OnOverScreenObject(int ObjectType, const char* sObjectId, POINT Pt, RECT Area);
 	virtual void OnAsrContentToBeClosed(void);
 
 private:
@@ -141,4 +151,18 @@ private:
 	CWeatherReaderPlugIn* m_pOwner;
 	std::string m_Key;	// screen type under which position and collapsed state are saved
 	CWeatherBox m_Box;	// the box of this screen: own position and own collapsed state
+
+	// Mouse over the large text, the trend line or an ICAO code of the collapsed list: the METAR or the trend is shown. EuroScope only reports that the mouse
+	// is over an object, not that it leaves it; a timer that runs only while the text is shown checks this.
+	void StartHover(int objectType, const std::string& icao, POINT pt);
+	void EndHover();
+	bool IsMouseStillOver() const;
+	static void CALLBACK HoverTimerProc(HWND hWnd, UINT message, UINT_PTR id, DWORD time);
+
+	int m_HoverObject;		// type of the screen object the mouse is over, 0 = none
+	std::string m_HoverIcao;	// collapsed list: the airport whose ICAO code the mouse is over
+	POINT m_HoverOffset;	// screen position minus position in the radar screen
+	HWND m_hHoverWindow;	// the window under the mouse
+	static CWeatherRadarScreen* s_pHoverScreen;	// the screen whose text is shown (the mouse is only over one)
+	static UINT_PTR s_HoverTimer;
 };

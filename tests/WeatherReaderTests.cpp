@@ -588,9 +588,12 @@ static void TestDetail()
 		"CEIL 1200" + dot + "VIS 9999" + dot + "SN");
 	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 112220Z AUTO 07001KT 0800 0400 R26R/1200D R26L/0550N NCD M11/M11 Q1024")),
 		"NO CEIL" + dot + "VIS 800");		// LVO caused by the RVR alone: the RVR is not part of the detail line
-	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 112220Z AUTO 07001KT 9999 VV/// M11/M11 Q1024")), "CEIL ///");
+	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 112220Z AUTO 07001KT 9999 VV/// M11/M11 Q1024")),
+		"CEIL ///" + dot + "VIS 9999");
 	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 112220Z AUTO 07001KT 9999 VV001 R26L/0500N M11/M11 Q1024")),
-		"CEIL 100");
+		"CEIL 100" + dot + "VIS 9999");
+	CHECK_TEXT(BuildDetail(AssessMetar("EDDF 252050Z 00000KT 0300 R25C/0350N FG VV001 02/02 Q1011")),
+		"CEIL 100" + dot + "VIS 300");
 	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 121250Z AUTO 13003KT 9999 NCD 00/M01 Q1016")),
 		"NO CEIL" + dot + "VIS 9999");
 	CHECK_TEXT(BuildDetail(AssessMetar("EDDM 121250Z AUTO 13003KT 4000 BR NCD 00/M01 Q1016")),
@@ -812,6 +815,68 @@ static void TestMeepSound()
 // Several airports: list of the active airports and the decision about alerts
 // ---------------------------------------------------------------------
 
+static void TestWindFormatAndQnhTrend()
+{
+	const std::string deg = DEGREE_SIGN;
+
+	// Wind group: degree sign and a space between direction and speed
+	CHECK_TEXT(FormatWindGroup("20002KT"), "200" + deg + " 02KT");
+	CHECK_TEXT(FormatWindGroup("25008KT"), "250" + deg + " 08KT");
+	CHECK_TEXT(FormatWindGroup("36012KT"), "360" + deg + " 12KT");
+	CHECK_TEXT(FormatWindGroup("00502KT"), "005" + deg + " 02KT");
+	CHECK_TEXT(FormatWindGroup("23005G20KT"), "230" + deg + " 05G20KT");
+	CHECK_TEXT(FormatWindGroup("25024G35KT"), "250" + deg + " 24G35KT");
+	CHECK_TEXT(FormatWindGroup("250100KT"), "250" + deg + " 100KT");
+	CHECK_TEXT(FormatWindGroup("25020G105KT"), "250" + deg + " 20G105KT");
+
+	// Variable direction
+	CHECK_TEXT(FormatWindGroup("VRB05KT"), "VRB 05KT");
+	CHECK_TEXT(FormatWindGroup("VRB03G15KT"), "VRB 03G15KT");
+
+	// Calm is shown as the numbers
+	CHECK_TEXT(FormatWindGroup("00000KT"), "000" + deg + " 00KT");
+	CHECK_TEXT(FormatWindGroup("00001KT"), "000" + deg + " 01KT");
+	CHECK_TEXT(FormatWindGroup("00000G10KT"), "000" + deg + " 00G10KT");
+
+	// Nothing / not a wind group in knots
+	CHECK_TEXT(FormatWindGroup(""), "");
+	CHECK_TEXT(FormatWindGroup("25004MPS"), "25004MPS");
+	CHECK_TEXT(FormatWindGroup("/////KT"), "/////KT");
+
+	// The degree sign is UTF-8 (C2 B0), not a code page character
+	CHECK(deg.size() == 2 && (unsigned char)deg[0] == 0xC2 && (unsigned char)deg[1] == 0xB0);
+
+	// Whole box path: AssessMetar -> FormatWindGroup
+	CHECK_TEXT(FormatWindGroup(AssessMetar("EDDF 252050Z 20002KT 9999 NCD 02/02 Q1011").windGroup), "200" + deg + " 02KT");
+	CHECK_TEXT(FormatWindGroup(AssessMetar("EDDF 252050Z 00000KT 9999 NCD 02/02 Q1011").windGroup), "000" + deg + " 00KT");
+	CHECK_TEXT(FormatWindGroup(AssessMetar("EDDF 252050Z VRB05KT 9999 NCD 02/02 Q1011").windGroup), "VRB 05KT");
+	CHECK_TEXT(FormatWindGroup(AssessMetar("EDDF 252050Z 23005G20KT 9999 NCD 02/02 Q1011").windGroup), "230" + deg + " 05G20KT");
+
+	// QNH trend
+	CHECK(QnhTrend("Q1013", "Q1015") == 1);
+	CHECK(QnhTrend("Q1015", "Q1013") == -1);
+	CHECK(QnhTrend("Q1013", "Q1013") == 0);
+	CHECK(QnhTrend("Q0998", "Q1002") == 1);			// leading zero
+	CHECK(QnhTrend("A2992", "A2989") == -1);
+	CHECK(QnhTrend("A2992", "A3001") == 1);
+	CHECK(QnhTrend("Q1013", "A2992") == 0);			// other unit: not comparable
+	CHECK(QnhTrend("", "Q1013") == 0);
+	CHECK(QnhTrend("Q1013", "") == 0);
+	CHECK(QnhTrend("Q////", "Q1013") == 0);
+
+	// Trend arrow lifetime: a QNH change sets it; a new METAR with the same QNH or 15 minutes remove it
+	const unsigned long long minute = 60ULL * 1000ULL;
+	CHECK(UpdateQnhTrend(0, true, 1, true, 0) == 1);					// QNH rose with a new METAR
+	CHECK(UpdateQnhTrend(1, true, -1, true, 5 * minute) == -1);			// changed again: new direction
+	CHECK(UpdateQnhTrend(1, false, 0, false, 5 * minute) == 1);			// nothing new: stays
+	CHECK(UpdateQnhTrend(-1, false, 0, false, 14 * minute) == -1);		// 14 minutes: still there
+	CHECK(UpdateQnhTrend(-1, false, 0, false, 15 * minute) == 0);		// 15 minutes: gone
+	CHECK(UpdateQnhTrend(1, false, 0, false, 20 * minute) == 0);
+	CHECK(UpdateQnhTrend(1, false, 0, true, 2 * minute) == 0);			// new METAR, same QNH: gone
+	CHECK(UpdateQnhTrend(0, false, 0, true, 0) == 0);
+	CHECK(UpdateQnhTrend(0, false, 0, false, 0) == 0);
+}
+
 static void TestMultiAirport()
 {
 	// Airport list: upper case, no duplicates, trimmed, order as added
@@ -877,8 +942,126 @@ static void TestMultiAirport()
 
 // ---------------------------------------------------------------------
 
+void TestTrend()
+{
+	// Example from the feedback: VMC, but orange IMC in the trend
+	const char* eddm = "EDDM 281420Z AUTO 27015KT 9999 -SHRA FEW015 BKN032 OVC042 SCT///TCU 08/06 Q1017 RESHRA TEMPO 24025G35KT 4500 SHRA BKN012TCU";
+	MetarTrend t = AssessTrend(eddm);
+	CHECK(DetermineFlightRules(eddm) == FlightRules::VMC);
+	CHECK(t.present);
+	CHECK(t.text == "TEMPO 24025G35KT 4500 SHRA BKN012TCU");
+	CHECK(t.assessment.rules == FlightRules::ImcOrange);
+	CHECK(t.assessment.ceilingFt == 1200 && t.assessment.visibilityM == 4500);
+	CHECK(t.assessment.windDirDeg == 240 && t.assessment.windGustKt == 35);
+
+	// No trend
+	CHECK(!AssessTrend(nullptr).present);
+	CHECK(!AssessTrend("").present);
+	CHECK(!AssessTrend("EDDF 061820Z 21003KT 9999 NCD 04/02 Q1023").present);
+	CHECK(!AssessTrend("EDDF 061820Z 21003KT 9999 NCD 04/02 Q1023 NOSIG").present);
+	CHECK(!AssessTrend("EDDF 061820Z 21003KT 9999 NCD 04/02 Q1023 NOSIG=").present);
+
+	// Only the wind changes: everything else stays
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN030 04/02 Q1023 BECMG 27015G25KT=");
+	CHECK(t.present && t.text == "BECMG 27015G25KT");
+	CHECK(t.assessment.rules == FlightRules::VMC && t.assessment.ceilingFt == 3000);
+	CHECK(t.assessment.windGroup == "27015G25KT");
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN012 04/02 Q1023 TEMPO 27015G25KT");
+	CHECK(t.assessment.rules == FlightRules::ImcYellow);
+
+	// Only visibility or only clouds change, also from CAVOK; time groups are no visibility
+	t = AssessTrend("EDDF 061820Z 21003KT CAVOK 04/02 Q1023 BECMG FM1900 TL2000 3000 BR");
+	CHECK(t.assessment.rules == FlightRules::ImcOrange && t.assessment.visibilityM == 3000 && !t.assessment.haveCeiling);
+	t = AssessTrend("EDDF 061820Z 21003KT CAVOK 04/02 Q1023 TEMPO BKN012");
+	CHECK(t.assessment.rules == FlightRules::ImcYellow && t.assessment.visibilityM == 9999);
+
+	// Improvement: clouds are replaced, not added
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN008 04/02 Q1023 BECMG SCT008 BKN020");
+	CHECK(t.assessment.rules == FlightRules::VMC && t.assessment.ceilingFt == 2000);
+	t = AssessTrend("EDDF 061820Z 21003KT 2000 SN BKN008 M01/M02 Q1023 BECMG CAVOK");
+	CHECK(t.assessment.rules == FlightRules::VMC && t.assessment.wintryCode[0] == 0);
+
+	// Weather: SN rules out RRS, NSW ends it
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN012 04/02 Q1023 TEMPO -SN");
+	CHECK(t.assessment.rules == FlightRules::ImcOrange);
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 -SN BKN012 04/02 Q1023 BECMG NSW");
+	CHECK(t.assessment.rules == FlightRules::ImcYellow);
+
+	// LVO in the trend; the RVR of the METAR stays unless the visibility improves
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN012 04/02 Q1023 TEMPO 0300 FG VV001");
+	CHECK(t.assessment.rules == FlightRules::Lvo);
+	const char* lvo = "EDDF 061820Z 21003KT 0400 R25L/0500N FG BKN004 04/04 Q1023 ";
+	CHECK(AssessTrend((std::string(lvo) + "TEMPO 0200").c_str()).assessment.rules == FlightRules::Lvo);
+	CHECK(AssessTrend((std::string(lvo) + "BECMG 3000 BR").c_str()).assessment.rules == FlightRules::ImcOrange);
+
+	// Remarks are not part of the trend; METAR not evaluable -> trend unknown
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 NCD 04/02 Q1023 TEMPO 4000 RMK TEST");
+	CHECK(t.text == "TEMPO 4000");
+	t = AssessTrend("EDDF 061820Z 21003KT //// NCD 04/02 Q1023 TEMPO 27015KT");
+	CHECK(t.present && t.assessment.rules == FlightRules::Unknown);
+}
+
+void TestAtisLines()
+{
+	CHECK(SplitAtisLabel("").empty());
+
+	std::vector<AtisLine> lines = SplitAtisLabel("K");
+	CHECK(lines.size() == 1 && lines[0].caption.empty() && lines[0].letter == "K");
+
+	lines = SplitAtisLabel("D:J A:E");
+	CHECK(lines.size() == 2);
+	CHECK(lines.size() == 2 && lines[0].caption == "DEP" && lines[0].letter == "J");
+	CHECK(lines.size() == 2 && lines[1].caption == "ARR" && lines[1].letter == "E");
+
+	lines = SplitAtisLabel("A:E");
+	CHECK(lines.size() == 1 && lines[0].caption == "ARR" && lines[0].letter == "E");
+	CHECK_TEXT(NormaliseAtisLabel("k"), "K");
+	CHECK_TEXT(NormaliseAtisLabel("d:j a:e"), "D:J A:E");
+	CHECK_TEXT(NormaliseAtisLabel("A:E D:J"), "D:J A:E");
+	CHECK_TEXT(NormaliseAtisLabel("a:e"), "A:E");
+	CHECK_TEXT(NormaliseAtisLabel("D:D"), "D:D");
+	CHECK_TEXT(NormaliseAtisLabel(""), "");
+	CHECK_TEXT(NormaliseAtisLabel("KL"), "");
+	CHECK_TEXT(NormaliseAtisLabel("J E"), "");
+	CHECK_TEXT(NormaliseAtisLabel("D:J K"), "");
+	CHECK_TEXT(NormaliseAtisLabel("D:"), "");
+	CHECK_TEXT(NormaliseAtisLabel("X:K"), "");
+	CHECK_TEXT(NormaliseAtisLabel("D:1"), "");
+
+	lines = SplitAtisLabel("D:D");
+	CHECK(lines.size() == 1 && lines[0].caption == "DEP" && lines[0].letter == "D");
+}
+
+void TestTrendHoverText()
+{
+	std::vector<int> runways;
+	runways.push_back(18);
+	runways.push_back(25);
+
+	// The trend has a wind: one line per runway below the trend
+	MetarTrend t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN030 04/02 Q1023 BECMG 25020G30KT");
+	CHECK(t.windChanges);
+	std::vector<bool> over;
+	std::vector<std::string> lines = BuildWindLines(t.assessment, runways, over);
+	CHECK(lines.size() == 2);
+	if (lines.size() == 2)
+		CHECK_TEXT(BuildTrendHoverText(t, runways), "BECMG 25020G30KT\n" + lines[0] + "\n" + lines[1]);
+	CHECK(BuildTrendHoverText(t, runways).find("RWY 25 HW: 20 (30)") != std::string::npos);
+	CHECK_TEXT(BuildTrendHoverText(t, std::vector<int>()), "BECMG 25020G30KT");
+
+	// No wind in the trend (the one of the METAR must not appear), or a variable one: only the trend
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN030 04/02 Q1023 TEMPO 4000 SHRA BKN012");
+	CHECK(!t.windChanges);
+	CHECK_TEXT(BuildTrendHoverText(t, runways), "TEMPO 4000 SHRA BKN012");
+	t = AssessTrend("EDDF 061820Z 21003KT 9999 BKN030 04/02 Q1023 TEMPO VRB15G25KT TSRA");
+	CHECK_TEXT(BuildTrendHoverText(t, runways), "TEMPO VRB15G25KT TSRA");
+}
+
 int main()
 {
+	TestTrendHoverText();
+	TestAtisLines();
+	TestTrend();
 	TestFlightRules();
 	TestAssessedValues();
 	TestObservationTime();
@@ -892,6 +1075,7 @@ int main()
 	TestAtisFeed();
 	TestMeepSound();
 	TestMultiAirport();
+	TestWindFormatAndQnhTrend();
 
 	printf("%d checks, %d failures\n", g_tests, g_failures);
 	return g_failures == 0 ? 0 : 1;

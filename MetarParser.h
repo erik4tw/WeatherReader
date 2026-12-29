@@ -16,6 +16,7 @@
 //     in the current weather. Otherwise orange IMC. The tailwind per runway (at most
 //     RRS_MAX_TAILWIND_KT) is checked in addition by the plugin, see DisplayLogic.h.
 //   - Everything from BECMG, TEMPO, NOSIG, RMK on (trend/remarks) and recent weather (RE...) is ignored.
+//     The trend never affects the state; it is evaluated separately for information only, see AssessTrend().
 
 #pragma once
 
@@ -85,6 +86,20 @@ WindComponents ComputeWindComponents(int windDirDeg, int windSpeedKt, int runway
 
 // Evaluates a complete METAR (e.g. "EDDF 061820Z AUTO 21003KT 9999 NCD 04/02 Q1023 NOSIG").
 MetarAssessment AssessMetar(const char* sMetar);
+
+// Trend of a METAR (BECMG or TEMPO). For information only, it does not count for the state of the control zone.
+struct MetarTrend
+{
+	bool present = false;			// the METAR has a trend other than NOSIG
+	std::string text;				// the trend as written in the METAR, e.g. "TEMPO 24025G35KT 4500 SHRA BKN012TCU"
+	MetarAssessment assessment;		// the conditions during the trend, evaluated by the same rules as the METAR
+	bool windChanges = false;		// the trend itself contains a wind group
+};
+
+// Evaluates the trend of a complete METAR. A trend only contains the elements that change, so everything it does not
+// mention (wind, visibility, weather, clouds) is taken from the METAR itself. A trend never contains an RVR: the RVR
+// of the METAR is kept unless the trend forecasts a better visibility than the METAR reports.
+MetarTrend AssessTrend(const char* sMetar);
 
 // Short form: the state only
 FlightRules DetermineFlightRules(const char* sMetar);
