@@ -25,3 +25,8 @@ x64/
 # Tests
 tests/obj/
 tests/*.exe
+
+# Claude Code (personal files)
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
