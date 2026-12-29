@@ -15,13 +15,35 @@ several) in a small, draggable box on the radar screen, so you do not have to re
     <td align="center"><img src="docs/images/vmc.png" width="200" alt="VMC"><br><b>VMC</b></td>
     <td align="center"><img src="docs/images/imc-yellow.png" width="200" alt="IMC, RRS possible"><br><b>IMC</b>, RRS possible</td>
     <td align="center"><img src="docs/images/imc-orange.png" width="200" alt="IMC, RRS not possible"><br><b>IMC</b>, RRS not possible</td>
-    <td align="center"><img src="docs/images/lvo.png" width="200" alt="LVO"><br><b>LVO</b></td>
+    <td align="center"><img src="docs/images/lvo.png" width="200" alt="LVO with RVR"><br><b>LVO</b> with RVR</td>
+  </tr>
+</table>
+
+Hold the mouse over the state to see the METAR, or over the trend to see the trend and its wind components:
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/hover-metar.png" alt="Complete METAR below the box"><br>METAR</td>
+    <td align="center"><img src="docs/images/hover-trend.png" alt="Trend with wind components below the box"><br>Trend with wind; the QNH has just fallen</td>
+  </tr>
+</table>
+
+Several airports, e.g. for a center sector:
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/multi-expanded.png" alt="Five airports, expanded"><br>Expanded, one tab per airport</td>
+    <td align="center"><img src="docs/images/multi-collapsed.png" alt="Five airports, collapsed"><br>Collapsed, one row per airport</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/multi-tabs.png" alt="Three airports with the tabs in the header, trend shown"><br>Up to three airports: tabs in the header</td>
+    <td align="center"><img src="docs/images/multi-alert.png" alt="Row of one airport flashing red"><br>A row flashes when the state changes (here to LVO)</td>
   </tr>
 </table>
 
 <p align="center">
   <img src="docs/images/collapsed.png" alt="Collapsed box"><br>
-  <i>Collapsed: station, ATIS letter, wind and QNH stay visible.</i>
+  <i>One airport, collapsed: station, ATIS letter (if known), wind and QNH stay visible.</i>
 </p>
 
 An asterisk after the station (`EDDF*`) marks a test METAR or test ATIS set with `.wbox metar` or `.wbox atis`.
