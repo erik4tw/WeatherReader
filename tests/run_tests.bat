@@ -8,5 +8,5 @@ if not exist obj mkdir obj
 cl /nologo /EHsc /std:c++17 /W3 /Fe:WeatherReaderTests.exe /Fo:obj\ WeatherReaderTests.cpp
 if errorlevel 1 exit /b 1
 
-WeatherReaderTests.exe
+.\WeatherReaderTests.exe
 exit /b %errorlevel%

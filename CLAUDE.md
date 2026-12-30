@@ -24,7 +24,8 @@ Controllers of all German FIRs use it, so do not build in anything that only fit
 
 ## Build
 
-Release | x86 (the project platform is called `Win32`), result `Release\WeatherReader.dll`:
+Release | x86 (the project platform is called `Win32`), result `Release\WeatherReader.dll`. Run it in a
+*Developer Command Prompt for VS* or call `MSBuild.exe` with its full path, it is usually not in the PATH:
 
 ```
 MSBuild WeatherReader.slnx /p:Configuration=Release /p:Platform=x86
